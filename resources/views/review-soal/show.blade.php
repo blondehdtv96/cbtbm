@@ -17,7 +17,7 @@
     @unless($ready)
         <div class="alert alert-warning" style="border-radius:14px;">
             <i class="bi bi-exclamation-triangle-fill me-1"></i>
-            Fitur cek soal belum aktif di server ini, jadi penilaian belum bisa disimpan. Minta admin menjalankan <code>php artisan migrate</code>.
+            Tabel fitur cek soal gagal disiapkan otomatis di database, jadi penilaian belum bisa disimpan. Hubungi admin server untuk memeriksa hak akses database.
         </div>
     @endunless
 
@@ -41,6 +41,53 @@
             </div>
         @endforeach
     </div>
+
+    {{-- Konfirmasi akhir: semua soal sudah dicek & benar --}}
+    @if($ready && $stats['total'] > 0)
+        <div id="konfirmasi" class="card-ios mb-4" style="scroll-margin-top:20px; border:1px solid {{ $konfirmasi && $stats['bisa_konfirmasi'] ? 'rgba(34,197,94,0.45)' : '#e2e8f0' }};">
+            <div class="card-body d-flex align-items-start gap-3 flex-wrap">
+                @if($konfirmasi && $stats['bisa_konfirmasi'])
+                    <i class="bi bi-patch-check-fill" style="font-size:30px; color:#16a34a;"></i>
+                    <div style="flex:1; min-width:220px;">
+                        <div style="font-weight:800; color:#16a34a;">Anda sudah mengonfirmasi semua soal benar</div>
+                        <div style="font-size:13px; color:#64748b;">
+                            {{ $konfirmasi->total_soal }} soal · {{ $konfirmasi->updated_at->translatedFormat('l, d F Y H:i') }}
+                        </div>
+                        @if($konfirmasi->catatan)
+                            <div style="font-size:13px; color:#0f172a; margin-top:6px;"><i class="bi bi-chat-left-text me-1"></i>{{ $konfirmasi->catatan }}</div>
+                        @endif
+                    </div>
+                    <form action="{{ route('guru.review-soal.konfirmasi.batal', $mapel) }}" method="POST"
+                          data-confirm="Batalkan konfirmasi untuk {{ $mapel->nama_mapel }}?" data-confirm-title="Batalkan Konfirmasi" data-confirm-ok="Ya, Batalkan">
+                        @csrf @method('DELETE')
+                        <button class="btn btn-ios btn-ios-light btn-ios-sm"><i class="bi bi-x-circle me-1"></i> Batalkan</button>
+                    </form>
+                @elseif($stats['bisa_konfirmasi'])
+                    <i class="bi bi-hand-thumbs-up-fill" style="font-size:30px; color:#2563eb;"></i>
+                    <form action="{{ route('guru.review-soal.konfirmasi', $mapel) }}" method="POST" style="flex:1; min-width:240px;"
+                          data-confirm="Saya menyatakan seluruh {{ $stats['total'] }} soal {{ $mapel->nama_mapel }} sudah saya cek dan BENAR." data-confirm-title="Konfirmasi Soal" data-confirm-ok="Ya, Konfirmasi">
+                        @csrf
+                        <div style="font-weight:800; color:#0f172a;">
+                            Semua {{ $stats['total'] }} soal sudah dicek dan benar
+                            @if($konfirmasi)<span class="badge-ios warning ms-1">konfirmasi sebelumnya perlu diperbarui</span>@endif
+                        </div>
+                        <div style="font-size:13px; color:#64748b; margin-bottom:10px;">Kirim konfirmasi agar pembuat soal tahu soal mapel ini siap dipakai ujian.</div>
+                        <textarea name="catatan" rows="2" class="form-control-ios w-100 mb-2" maxlength="1000" placeholder="Catatan untuk pembuat soal (opsional)">{{ old('catatan') }}</textarea>
+                        <button type="submit" class="btn btn-ios btn-ios-success"><i class="bi bi-patch-check-fill me-1"></i> Konfirmasi Semua Soal Benar</button>
+                    </form>
+                @else
+                    <i class="bi bi-info-circle-fill" style="font-size:26px; color:#94a3b8;"></i>
+                    <div style="flex:1; font-size:13px; color:#64748b;">
+                        @if($stats['salah'] > 0)
+                            Ada <strong style="color:#dc2626;">{{ $stats['salah'] }} soal salah</strong>. Setelah diperbaiki pembuat soal, cek ulang dan tandai benar untuk bisa mengonfirmasi.
+                        @else
+                            Masih ada <strong style="color:#d97706;">{{ $stats['belum'] }} soal belum dicek</strong>. Setelah semua soal dicek dan benar, Anda bisa mengonfirmasi bahwa soal mapel ini sudah benar.
+                        @endif
+                    </div>
+                @endif
+            </div>
+        </div>
+    @endif
 
     <form class="d-flex gap-2 flex-wrap mb-3" method="GET">
         @if($filter !== 'semua')<input type="hidden" name="filter" value="{{ $filter }}">@endif

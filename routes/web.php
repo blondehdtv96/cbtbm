@@ -99,6 +99,7 @@ Route::middleware(['auth', 'role:superadmin,admin'])->prefix('admin')->name('adm
     // Pustaka Gambar Soal (untuk import bank soal via Excel dengan gambar)
     Route::get('/soal-gambar', [SoalGambarLibraryController::class , 'index'])->name('soal-gambar.index');
     Route::post('/soal-gambar', [SoalGambarLibraryController::class , 'store'])->name('soal-gambar.store');
+    Route::delete('/soal-gambar-bulk', [SoalGambarLibraryController::class , 'bulkDestroy'])->name('soal-gambar.bulk-destroy');
     Route::delete('/soal-gambar/{soalGambar}', [SoalGambarLibraryController::class , 'destroy'])->name('soal-gambar.destroy');
 
     // Jurusan
@@ -154,6 +155,8 @@ Route::middleware(['auth', 'role:superadmin,admin,guru'])->prefix('guru')->name(
     Route::get('/cek-soal/{mapel}', [ReviewSoalController::class , 'show'])->name('review-soal.show');
     Route::post('/cek-soal/soal/{banksoal}', [ReviewSoalController::class , 'store'])->name('review-soal.store');
     Route::delete('/cek-soal/soal/{banksoal}', [ReviewSoalController::class , 'destroy'])->name('review-soal.destroy');
+    Route::post('/cek-soal/{mapel}/konfirmasi', [ReviewSoalController::class , 'konfirmasi'])->name('review-soal.konfirmasi');
+    Route::delete('/cek-soal/{mapel}/konfirmasi', [ReviewSoalController::class , 'batalKonfirmasi'])->name('review-soal.konfirmasi.batal');
 });
 
 // Bank Soal Routes (Admin + Guru)

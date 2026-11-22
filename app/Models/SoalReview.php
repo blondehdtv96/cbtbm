@@ -3,7 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Facades\Schema;
+use App\Services\SoalReviewSchema;
 
 class SoalReview extends Model
 {
@@ -19,10 +19,10 @@ class SoalReview extends Model
         return $this->belongsTo(User::class);
     }
 
-    // Server produksi kerap tertinggal migrasi; fitur review harus mati dengan tenang, bukan 500.
+    // Server produksi kerap tertinggal migrasi: tabelnya dibuat otomatis bila belum ada.
+    // false hanya bila pembuatan itu gagal (mis. user DB tanpa hak CREATE) — fitur mati dengan tenang, bukan 500.
     public static function tableReady(): bool
     {
-        static $ready;
-        return $ready ??= Schema::hasTable('soal_reviews');
+        return SoalReviewSchema::ensure();
     }
 }

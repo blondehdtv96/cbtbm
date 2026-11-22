@@ -45,7 +45,16 @@ class BankSoalController extends Controller
 
             $mapels = $query->orderBy('kode_mapel')->get();
 
-            return view('banksoal.index', compact('mapels'));
+            // Admin/superadmin: siapa saja guru yang sudah menyatakan semua soal mapel benar.
+            $konfirmasis = (!$guruId && \App\Models\SoalReview::tableReady())
+                ? \App\Models\SoalReviewKonfirmasi::with('user:id,name')
+                    ->whereIn('mapel_id', $mapels->pluck('id'))
+                    ->latest('updated_at')
+                    ->get()
+                    ->groupBy('mapel_id')
+                : null;
+
+            return view('banksoal.index', compact('mapels', 'konfirmasis'));
         }
 
         // ─── MODE 2: Individual soals filtered by mapel ───────────────────

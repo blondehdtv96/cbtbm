@@ -171,6 +171,18 @@ class RepairSchema extends Command
                 : $this->line('  [ADD ] baris pengaturan dibuat: ' . implode(', ', $createdSettings));
         }
 
+        foreach (\App\Services\SoalReviewSchema::missing() as $table) {
+            if ($dryRun) {
+                $this->line("  [ADD?] tabel {$table} akan dibuat (fitur Cek Soal)");
+            } else {
+                $table === \App\Services\SoalReviewSchema::REVIEWS
+                    ? \App\Services\SoalReviewSchema::createReviewsTable()
+                    : \App\Services\SoalReviewSchema::createKonfirmasiTable();
+                $this->line("  [ADD ] tabel {$table} dibuat (fitur Cek Soal)");
+            }
+            $added++;
+        }
+
         $this->line('');
 
         if ($added === 0 && $createdSettings === []) {

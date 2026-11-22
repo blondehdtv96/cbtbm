@@ -6,10 +6,13 @@ use App\Models\ActivityLog;
 use App\Models\BankSoal;
 use App\Models\Mapel;
 use App\Models\SoalReview;
+use App\Models\SoalReviewKonfirmasi;
 use Illuminate\Http\Request;
 
 class ReviewSoalController extends Controller
 {
+    private const NOT_READY = 'Fitur cek soal tidak bisa menyiapkan tabelnya di database. Hubungi admin server (lihat storage/logs/laravel.log).';
+
     public function index()
     {
         $userId = auth()->id();
@@ -28,7 +31,11 @@ class ReviewSoalController extends Controller
             ->orderBy('kode_mapel')
             ->get();
 
-        return view('review-soal.index', compact('mapels', 'ready'));
+        $konfirmasis = $ready
+            ? SoalReviewKonfirmasi::where('user_id', $userId)->whereIn('mapel_id', $mapels->pluck('id'))->get()->keyBy('mapel_id')
+            : collect();
+
+        return view('review-soal.index', compact('mapels', 'ready', 'konfirmasis'));
     }
 
     public function show(Request $request, Mapel $mapel)
@@ -61,20 +68,12 @@ class ReviewSoalController extends Controller
         }
 
         $soals = $query->paginate(10)->withQueryString();
+        $stats = $this->stats($mapel, $userId, $ready);
+        $konfirmasi = $ready
+            ? SoalReviewKonfirmasi::where('mapel_id', $mapel->id)->where('user_id', $userId)->first()
+            : null;
 
-        $stats = ['total' => BankSoal::where('mapel_id', $mapel->id)->count(), 'benar' => 0, 'salah' => 0];
-        if ($ready) {
-            $reviewCounts = SoalReview::where('user_id', $userId)
-                ->whereHas('bankSoal', fn($q) => $q->where('mapel_id', $mapel->id))
-                ->selectRaw('status, COUNT(*) as jumlah')
-                ->groupBy('status')
-                ->pluck('jumlah', 'status');
-            $stats['benar'] = (int) ($reviewCounts['benar'] ?? 0);
-            $stats['salah'] = (int) ($reviewCounts['salah'] ?? 0);
-        }
-        $stats['belum'] = max(0, $stats['total'] - $stats['benar'] - $stats['salah']);
-
-        return view('review-soal.show', compact('mapel', 'soals', 'stats', 'filter', 'ready'));
+        return view('review-soal.show', compact('mapel', 'soals', 'stats', 'filter', 'ready', 'konfirmasi'));
     }
 
     public function store(Request $request, BankSoal $banksoal)
@@ -82,7 +81,7 @@ class ReviewSoalController extends Controller
         $this->authorizeMapel($banksoal->mapel);
 
         if (!SoalReview::tableReady()) {
-            return back()->with('error', 'Fitur cek soal belum aktif di server. Jalankan "php artisan migrate" terlebih dahulu.');
+            return back()->with('error', self::NOT_READY);
         }
 
         $validated = $request->validate([
@@ -97,6 +96,11 @@ class ReviewSoalController extends Controller
             ['status' => $validated['status'], 'catatan' => $validated['catatan'] ?? null]
         );
 
+        // Satu soal salah berarti pernyataan "semua soal benar" tidak berlaku lagi.
+        if ($validated['status'] === 'salah') {
+            $this->dropKonfirmasi($banksoal->mapel_id);
+        }
+
         ActivityLog::log('review', 'bank_soal', "Cek soal #{$banksoal->id}: {$validated['status']}");
 
         return redirect()->to(url()->previous() . '#soal-' . $banksoal->id)
@@ -109,10 +113,82 @@ class ReviewSoalController extends Controller
 
         if (SoalReview::tableReady()) {
             SoalReview::where('bank_soal_id', $banksoal->id)->where('user_id', auth()->id())->delete();
+            $this->dropKonfirmasi($banksoal->mapel_id);
         }
 
         return redirect()->to(url()->previous() . '#soal-' . $banksoal->id)
             ->with('success', "Penilaian soal #{$banksoal->id} dibatalkan.");
+    }
+
+    /** Guru menyatakan seluruh soal mapel ini sudah dicek dan benar. */
+    public function konfirmasi(Request $request, Mapel $mapel)
+    {
+        $this->authorizeMapel($mapel);
+
+        if (!SoalReview::tableReady()) {
+            return back()->with('error', self::NOT_READY);
+        }
+
+        $validated = $request->validate(['catatan' => 'nullable|string|max:1000']);
+        $stats = $this->stats($mapel, auth()->id(), true);
+
+        if (!$stats['bisa_konfirmasi']) {
+            $pesan = $stats['total'] === 0
+                ? 'Mapel ini belum memiliki soal.'
+                : 'Konfirmasi hanya bisa setelah semua soal dicek dan tidak ada yang salah '
+                    . '(belum dicek: ' . $stats['belum'] . ', salah: ' . $stats['salah'] . ').';
+            return back()->with('error', $pesan);
+        }
+
+        SoalReviewKonfirmasi::updateOrCreate(
+            ['mapel_id' => $mapel->id, 'user_id' => auth()->id()],
+            ['total_soal' => $stats['total'], 'catatan' => $validated['catatan'] ?? null]
+        );
+
+        ActivityLog::log('review', 'mapel', "Konfirmasi semua soal benar: {$mapel->nama_mapel} ({$stats['total']} soal)");
+
+        return back()->with('success', "Terima kasih! Seluruh {$stats['total']} soal {$mapel->nama_mapel} dikonfirmasi BENAR.");
+    }
+
+    public function batalKonfirmasi(Mapel $mapel)
+    {
+        $this->authorizeMapel($mapel);
+
+        if (SoalReview::tableReady()) {
+            $this->dropKonfirmasi($mapel->id);
+            ActivityLog::log('review', 'mapel', "Membatalkan konfirmasi soal: {$mapel->nama_mapel}");
+        }
+
+        return back()->with('success', 'Konfirmasi dibatalkan.');
+    }
+
+    /**
+     * Ringkasan cek soal milik satu guru untuk satu mapel.
+     * bisa_konfirmasi: semua soal sudah dicek dan tidak ada yang salah.
+     */
+    private function stats(Mapel $mapel, int $userId, bool $ready): array
+    {
+        $stats = ['total' => BankSoal::where('mapel_id', $mapel->id)->count(), 'benar' => 0, 'salah' => 0];
+
+        if ($ready) {
+            $reviewCounts = SoalReview::where('user_id', $userId)
+                ->whereHas('bankSoal', fn($q) => $q->where('mapel_id', $mapel->id))
+                ->selectRaw('status, COUNT(*) as jumlah')
+                ->groupBy('status')
+                ->pluck('jumlah', 'status');
+            $stats['benar'] = (int) ($reviewCounts['benar'] ?? 0);
+            $stats['salah'] = (int) ($reviewCounts['salah'] ?? 0);
+        }
+
+        $stats['belum'] = max(0, $stats['total'] - $stats['benar'] - $stats['salah']);
+        $stats['bisa_konfirmasi'] = $ready && $stats['total'] > 0 && $stats['belum'] === 0 && $stats['salah'] === 0;
+
+        return $stats;
+    }
+
+    private function dropKonfirmasi(?int $mapelId): void
+    {
+        SoalReviewKonfirmasi::where('mapel_id', $mapelId)->where('user_id', auth()->id())->delete();
     }
 
     private function accessibleMapels()

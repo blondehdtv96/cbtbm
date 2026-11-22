@@ -65,6 +65,7 @@ class SoalGambarLibraryController extends Controller
 
         $mapelId = $request->integer('mapel_id');
         $uploaded = 0;
+        $uploadedIds = [];
         $skipped = [];
 
         foreach ($request->file('gambar') as $file) {
@@ -77,7 +78,7 @@ class SoalGambarLibraryController extends Controller
 
             $storedPath = $file->store('soal-gambar/library', 'public');
 
-            SoalGambarLibrary::create([
+            $gambar = SoalGambarLibrary::create([
                 'mapel_id' => $mapelId,
                 'original_filename' => $originalName,
                 'stored_path' => $storedPath,
@@ -86,6 +87,7 @@ class SoalGambarLibraryController extends Controller
                 'uploaded_by' => auth()->id(),
             ]);
 
+            $uploadedIds[] = $gambar->id;
             $uploaded++;
         }
 
@@ -94,7 +96,7 @@ class SoalGambarLibraryController extends Controller
         }
 
         if ($request->wantsJson()) {
-            return response()->json(['uploaded' => $uploaded, 'skipped' => $skipped]);
+            return response()->json(['uploaded' => $uploaded, 'uploaded_ids' => $uploadedIds, 'skipped' => $skipped]);
         }
 
         if (!empty($skipped)) {
@@ -126,5 +128,54 @@ class SoalGambarLibraryController extends Controller
         ActivityLog::log('delete', 'soal_gambar_library', "Menghapus gambar: {$soalGambar->original_filename}");
 
         return back()->with('success', 'Gambar berhasil dihapus dari pustaka.');
+    }
+
+    /**
+     * Hapus banyak gambar sekaligus (dipilih lewat checkbox). Gambar yang masih
+     * dipakai soal/opsi dilewati, bukan menggagalkan seluruh penghapusan.
+     */
+    public function bulkDestroy(Request $request)
+    {
+        $request->validate([
+            'ids' => 'required|array|min:1',
+            'ids.*' => 'integer',
+        ], [
+            'ids.required' => 'Pilih minimal satu gambar untuk dihapus.',
+        ]);
+
+        $gambars = SoalGambarLibrary::whereIn('id', $request->input('ids'))->get();
+        $paths = $gambars->pluck('stored_path')->all();
+
+        $usedPaths = array_unique(array_merge(
+            BankSoal::whereIn('gambar_soal', $paths)->pluck('gambar_soal')->all(),
+            OpsiJawaban::whereIn('gambar_opsi', $paths)->pluck('gambar_opsi')->all()
+        ));
+
+        $deleted = 0;
+        $skipped = [];
+
+        foreach ($gambars as $gambar) {
+            if (in_array($gambar->stored_path, $usedPaths, true)) {
+                $skipped[] = $gambar->original_filename;
+                continue;
+            }
+
+            Storage::disk('public')->delete($gambar->stored_path);
+            $gambar->delete();
+            $deleted++;
+        }
+
+        if ($deleted > 0) {
+            ActivityLog::log('delete', 'soal_gambar_library', "Menghapus {$deleted} gambar dari pustaka gambar soal");
+        }
+
+        if (!empty($skipped)) {
+            return back()->with(
+                $deleted > 0 ? 'warning' : 'error',
+                "{$deleted} gambar berhasil dihapus. Tidak dihapus karena masih dipakai soal: " . implode(', ', $skipped)
+            );
+        }
+
+        return back()->with('success', "{$deleted} gambar berhasil dihapus dari pustaka.");
     }
 }

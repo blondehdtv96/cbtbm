@@ -64,10 +64,25 @@
                         <input type="text" name="search" class="form-control-ios" placeholder="Cari nama file..." value="{{ request('search') }}">
                     </form>
                 </div>
+                <form id="bulkDeleteForm" method="POST" action="{{ route('admin.soal-gambar.bulk-destroy') }}" data-confirm="Hapus semua gambar yang dipilih dari pustaka? Gambar yang masih dipakai soal akan dilewati." data-confirm-title="Hapus Gambar Terpilih" data-confirm-ok="Ya, Hapus">
+                    @csrf @method('DELETE')
+                </form>
+                <div id="bulkBar" class="d-flex align-items-center justify-content-between gap-2 flex-wrap" style="display: none !important; padding: 10px 16px; background: rgba(239, 68, 68, 0.06); border-bottom: 1px solid rgba(239, 68, 68, 0.15);">
+                    <span id="bulkInfo" style="font-size: 13px; font-weight: 600;"></span>
+                    <div class="d-flex gap-2">
+                        <button type="button" class="btn btn-ios btn-ios-sm btn-ios-light" onclick="setAllChecked(false)">Batal Pilih</button>
+                        <button type="submit" form="bulkDeleteForm" class="btn btn-ios btn-ios-sm btn-ios-danger"><i class="bi bi-trash3-fill me-1"></i> Hapus Terpilih</button>
+                    </div>
+                </div>
                 <div class="card-body p-0" style="overflow-x: auto;">
                     <table class="table-ios">
                         <thead>
                             <tr>
+                                <th style="width: 40px;">
+                                    @if($gambars->isNotEmpty())
+                                    <input type="checkbox" id="checkAll" class="form-check-input" title="Pilih semua di halaman ini" onchange="setAllChecked(this.checked)">
+                                    @endif
+                                </th>
                                 <th style="width: 60px;">Preview</th>
                                 <th>Nama File</th>
                                 <th style="width: 90px;">Ukuran</th>
@@ -77,7 +92,10 @@
                         </thead>
                         <tbody>
                             @forelse($gambars as $gambar)
-                            <tr>
+                            <tr data-gambar-row="{{ $gambar->id }}">
+                                <td>
+                                    <input type="checkbox" name="ids[]" value="{{ $gambar->id }}" form="bulkDeleteForm" class="form-check-input gambar-check" onchange="refreshBulkBar()">
+                                </td>
                                 <td>
                                     <img src="{{ asset('storage/' . $gambar->stored_path) }}" alt="{{ $gambar->original_filename }}" style="width: 40px; height: 40px; object-fit: cover; border-radius: 8px;">
                                 </td>
@@ -92,7 +110,7 @@
                                 </td>
                             </tr>
                             @empty
-                            <tr><td colspan="5" class="text-center py-4" style="color: var(--text-secondary);">Belum ada gambar diupload.</td></tr>
+                            <tr><td colspan="6" class="text-center py-4" style="color: var(--text-secondary);">Belum ada gambar diupload.</td></tr>
                             @endforelse
                         </tbody>
                     </table>
@@ -136,6 +154,7 @@ async function startBatchUpload() {
     }
 
     let totalUploaded = 0;
+    const uploadedIds = [];
     const allSkipped = [];
     let failed = false;
 
@@ -165,6 +184,7 @@ async function startBatchUpload() {
 
             const result = await response.json();
             totalUploaded += result.uploaded;
+            uploadedIds.push(...(result.uploaded_ids || []));
             allSkipped.push(...result.skipped);
         } catch (e) {
             text.textContent = `Batch ${i + 1} gagal (koneksi terputus). Melanjutkan batch berikutnya...`;
@@ -183,8 +203,55 @@ async function startBatchUpload() {
     }
     text.textContent = summary;
 
+    // Gambar yang baru masuk langsung tercentang setelah reload, supaya kalau
+    // ada yang salah upload bisa langsung dihapus sekaligus.
+    try { sessionStorage.setItem(JUST_UPLOADED_KEY, JSON.stringify(uploadedIds)); } catch (e) {}
+
     setTimeout(() => window.location.reload(), 1500);
 }
+
+const JUST_UPLOADED_KEY = 'soalGambar.justUploaded';
+
+function gambarChecks() {
+    return Array.from(document.querySelectorAll('.gambar-check'));
+}
+
+function setAllChecked(checked) {
+    gambarChecks().forEach(cb => { cb.checked = checked; });
+    refreshBulkBar();
+}
+
+function refreshBulkBar() {
+    const checks = gambarChecks();
+    const selected = checks.filter(cb => cb.checked).length;
+    const bar = document.getElementById('bulkBar');
+    const checkAll = document.getElementById('checkAll');
+
+    if (bar) {
+        bar.style.setProperty('display', selected > 0 ? 'flex' : 'none', 'important');
+        document.getElementById('bulkInfo').textContent = `${selected} gambar dipilih`;
+    }
+    if (checkAll) {
+        checkAll.checked = checks.length > 0 && selected === checks.length;
+        checkAll.indeterminate = selected > 0 && selected < checks.length;
+    }
+    checks.forEach(cb => {
+        const row = cb.closest('tr');
+        if (row) row.style.background = cb.checked ? 'rgba(239, 68, 68, 0.05)' : '';
+    });
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    let justUploaded = [];
+    try {
+        justUploaded = JSON.parse(sessionStorage.getItem(JUST_UPLOADED_KEY) || '[]');
+        sessionStorage.removeItem(JUST_UPLOADED_KEY);
+    } catch (e) {}
+
+    const ids = new Set(justUploaded.map(String));
+    gambarChecks().forEach(cb => { if (ids.has(cb.value)) cb.checked = true; });
+    refreshBulkBar();
+});
 </script>
 @endpush
 @endsection

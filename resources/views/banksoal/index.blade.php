@@ -34,6 +34,9 @@
                         <th style="text-align: center;">Total</th>
                         <th>Jurusan</th>
                         <th style="text-align: center;">Status</th>
+                        @if(($konfirmasis ?? null) !== null)
+                        <th style="text-align: center;">Konfirmasi Guru</th>
+                        @endif
                         <th style="text-align: center;">Aksi</th>
                     </tr>
                 </thead>
@@ -97,6 +100,21 @@
                                 <span class="badge-ios secondary"><i class="bi bi-circle" style="font-size: 7px;"></i> Non Aktif</span>
                             @endif
                         </td>
+                        @if(($konfirmasis ?? null) !== null)
+                        <td style="text-align: center;">
+                            @php $konfList = $konfirmasis->get($m->id, collect()); @endphp
+                            @forelse($konfList as $konf)
+                                @php $masihBerlaku = $konf->total_soal === (int) $m->total_soal; @endphp
+                                <div class="badge-ios {{ $masihBerlaku ? 'success' : 'warning' }} mb-1" style="font-size: 11px;"
+                                     title="{{ $masihBerlaku ? 'Semua ' . $konf->total_soal . ' soal dikonfirmasi benar' : 'Dikonfirmasi saat ' . $konf->total_soal . ' soal; sekarang ' . $m->total_soal . ' soal' }} · {{ $konf->updated_at->translatedFormat('d M Y H:i') }}{{ $konf->catatan ? ' · Catatan: ' . $konf->catatan : '' }}">
+                                    <i class="bi {{ $masihBerlaku ? 'bi-patch-check-fill' : 'bi-exclamation-triangle-fill' }}"></i>
+                                    {{ Str::limit($konf->user->name ?? 'Guru', 18) }}
+                                </div>
+                            @empty
+                                <span style="color: #cbd5e1;">—</span>
+                            @endforelse
+                        </td>
+                        @endif
                         <td style="text-align: center;">
                             <div class="d-flex gap-1 justify-content-center">
                                 {{-- Lihat Soal --}}
@@ -140,7 +158,7 @@
                     </tr>
                     @empty
                     <tr>
-                        <td colspan="10">
+                        <td colspan="11">
                             <div class="empty-state">
                                 <i class="bi bi-book"></i>
                                 <h5>Belum ada mata pelajaran</h5>

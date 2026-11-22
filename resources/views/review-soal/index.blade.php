@@ -9,7 +9,7 @@
     @unless($ready)
         <div class="alert alert-warning" style="border-radius:14px;">
             <i class="bi bi-exclamation-triangle-fill me-1"></i>
-            Fitur cek soal belum aktif di server ini. Minta admin menjalankan <code>php artisan migrate</code>.
+            Tabel fitur cek soal gagal disiapkan otomatis di database. Hubungi admin server untuk memeriksa hak akses database.
         </div>
     @endunless
 
@@ -25,6 +25,7 @@
                         <th style="text-align:center;">Benar</th>
                         <th style="text-align:center;">Salah</th>
                         <th style="min-width:180px;">Progres Cek</th>
+                        <th style="text-align:center;">Konfirmasi</th>
                         <th style="text-align:center;">Aksi</th>
                     </tr>
                 </thead>
@@ -33,6 +34,8 @@
                         @php
                             $dicek = $m->dicek_soal ?? 0;
                             $persen = $m->total_soal > 0 ? round($dicek / $m->total_soal * 100) : 0;
+                            $semuaBenar = $ready && $m->total_soal > 0 && ($m->benar_soal ?? 0) == $m->total_soal;
+                            $konf = $konfirmasis->get($m->id);
                         @endphp
                         <tr>
                             <td style="text-align:center; font-weight:700; color:#64748b;">{{ $idx + 1 }}.</td>
@@ -67,6 +70,17 @@
                                 </div>
                             </td>
                             <td style="text-align:center;">
+                                @if($konf && $semuaBenar)
+                                    <span class="badge-ios success" title="Dikonfirmasi {{ $konf->updated_at->translatedFormat('d M Y H:i') }}"><i class="bi bi-patch-check-fill"></i> Dikonfirmasi</span>
+                                @elseif($konf)
+                                    <span class="badge-ios warning" title="Ada soal baru atau penilaian yang berubah"><i class="bi bi-arrow-repeat"></i> Perlu konfirmasi ulang</span>
+                                @elseif($semuaBenar)
+                                    <a href="{{ route('guru.review-soal.show', $m) }}#konfirmasi" class="badge-ios primary" style="text-decoration:none;"><i class="bi bi-hand-thumbs-up-fill"></i> Siap dikonfirmasi</a>
+                                @else
+                                    <span style="color:#cbd5e1;">—</span>
+                                @endif
+                            </td>
+                            <td style="text-align:center;">
                                 @if($m->total_soal > 0)
                                     <a href="{{ route('guru.review-soal.show', $m) }}" class="btn btn-ios btn-ios-sm btn-ios-primary">
                                         <i class="bi bi-clipboard-check me-1"></i> Cek Soal
@@ -77,7 +91,7 @@
                             </td>
                         </tr>
                     @empty
-                        <tr><td colspan="8">
+                        <tr><td colspan="9">
                             <div class="empty-state">
                                 <i class="bi bi-journal-x"></i>
                                 <h5>Belum ada mata pelajaran</h5>
