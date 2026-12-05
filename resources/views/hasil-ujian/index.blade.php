@@ -19,6 +19,14 @@
                     <option value="{{ $mapel->id }}" {{ request('mapel_id') == $mapel->id ? 'selected' : '' }}>{{ $mapel->nama_mapel }}</option>
                 @endforeach
             </select>
+            <div class="d-flex align-items-center gap-1" title="Rentang tanggal pelaksanaan ujian">
+                <input type="date" name="dari" class="form-control-ios" value="{{ $dari }}" style="width:auto;" aria-label="Dari tanggal">
+                <span style="color:#94a3b8;font-size:13px;">s/d</span>
+                <input type="date" name="sampai" class="form-control-ios" value="{{ $sampai }}" style="width:auto;" aria-label="Sampai tanggal">
+            </div>
+            @if(request()->boolean('semua'))
+            <input type="hidden" name="semua" value="1">
+            @endif
             <button type="submit" class="btn btn-ios btn-ios-primary"><i class="bi bi-search"></i></button>
             @if(!request()->boolean('semua'))
             <a href="{{ request()->fullUrlWithQuery(['semua' => 1]) }}" class="btn btn-ios btn-ios-light" title="Tampilkan juga ujian yang belum ada peserta selesai">
@@ -30,6 +38,41 @@
             </a>
             @endif
         </form>
+    </div>
+
+    {{-- Pembatas hari cepat --}}
+    @php
+        $presets = [
+            'hari_ini' => 'Hari Ini',
+            '7_hari' => '7 Hari Terakhir',
+            '30_hari' => '30 Hari Terakhir',
+            'bulan_ini' => 'Bulan Ini',
+        ];
+        $periodeAktif = request('periode');
+        $adaFilterTanggal = $dari || $sampai;
+    @endphp
+    <div class="d-flex align-items-center gap-2 mb-4 flex-wrap" style="margin-top:-12px;">
+        <span style="font-size:12px;color:#64748b;"><i class="bi bi-calendar3 me-1"></i>Periode:</span>
+        @foreach($presets as $key => $label)
+        <a href="{{ request()->fullUrlWithQuery(['periode' => $key, 'dari' => null, 'sampai' => null, 'page' => null]) }}"
+           class="btn btn-ios btn-ios-sm {{ $periodeAktif === $key ? 'btn-ios-primary' : 'btn-ios-light' }}">{{ $label }}</a>
+        @endforeach
+        @if($adaFilterTanggal)
+        <a href="{{ request()->fullUrlWithQuery(['periode' => null, 'dari' => null, 'sampai' => null, 'page' => null]) }}"
+           class="btn btn-ios btn-ios-sm btn-ios-light" title="Hapus pembatas tanggal">
+            <i class="bi bi-x-lg"></i> Semua Tanggal
+        </a>
+        <span style="font-size:12px;color:#475569;">
+            Menampilkan ujian
+            @if($dari && $sampai && $dari === $sampai)
+                tanggal <strong>{{ \Carbon\Carbon::parse($dari)->translatedFormat('d M Y') }}</strong>
+            @else
+                @if($dari) dari <strong>{{ \Carbon\Carbon::parse($dari)->translatedFormat('d M Y') }}</strong>@endif
+                @if($sampai) sampai <strong>{{ \Carbon\Carbon::parse($sampai)->translatedFormat('d M Y') }}</strong>@endif
+            @endif
+            &middot; {{ $ujians->total() }} ujian
+        </span>
+        @endif
     </div>
 
     {{-- Ujian List --}}
@@ -50,6 +93,15 @@
                         @if($ujian->guru)
                         <span class="mx-1">•</span>
                         <span>{{ $ujian->guru->nama ?? '' }}</span>
+                        @endif
+                        @if($ujian->tanggal_mulai)
+                        <span class="mx-1">•</span>
+                        <span><i class="bi bi-calendar-event"></i>
+                            {{ $ujian->tanggal_mulai->translatedFormat('d M Y') }}
+                            @if($ujian->tanggal_selesai && !$ujian->tanggal_selesai->isSameDay($ujian->tanggal_mulai))
+                                – {{ $ujian->tanggal_selesai->translatedFormat('d M Y') }}
+                            @endif
+                        </span>
                         @endif
                         @if($ujian->sesiUjian)
                         <span class="mx-1">•</span>

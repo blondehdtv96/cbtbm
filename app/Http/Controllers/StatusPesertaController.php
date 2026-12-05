@@ -124,7 +124,7 @@ class StatusPesertaController extends Controller
         $menitBaru = (int) $request->menit;
         $adaPelanggaran = $peserta->violation_flag;
 
-        $peserta->update([
+        $resetData = [
             'status' => 'sedang',
             'waktu_mulai' => now()->subMinutes($ujian->durasi_menit - $menitBaru),
             'waktu_selesai' => null,
@@ -136,7 +136,15 @@ class StatusPesertaController extends Controller
             'violation_type' => null,
             'violation_detail' => null,
             'violated_at' => null,
-        ]);
+        ];
+
+        // Hitungan peringatan anti-cheat ikut dikosongkan. Kalau tidak, siswa
+        // langsung dihentikan lagi begitu membuka ujian karena batasnya masih tercapai.
+        if (PesertaUjian::supportsTabSwitchCount()) {
+            $resetData['tab_switch_count'] = 0;
+        }
+
+        $peserta->update($resetData);
 
         $jumlahTerjawab = JawabanSiswa::where('peserta_ujian_id', $peserta->id)
             ->whereNotNull('jawaban_dipilih')

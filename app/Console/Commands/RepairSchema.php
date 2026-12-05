@@ -99,6 +99,15 @@ class RepairSchema extends Command
                     $table->timestamp('violated_at')->nullable();
                 },
             ],
+            [
+                'table' => 'peserta_ujians',
+                'column' => 'tab_switch_count',
+                'migration' => '2026_11_28_000000',
+                'impact' => 'hitungan peringatan anti-cheat hanya tersimpan di browser (bisa di-reset siswa dengan membuka tab baru)',
+                'add' => static function (Blueprint $table): void {
+                    $table->unsignedInteger('tab_switch_count')->default(0);
+                },
+            ],
         ];
     }
 

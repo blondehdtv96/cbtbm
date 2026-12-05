@@ -188,12 +188,26 @@
                                         'copy_attempt' => ['Copy Text', 'warning'],
                                         'screenshot' => ['Screenshot', 'warning'],
                                         'devtools' => ['Developer Tools', 'danger'],
+                                        'multi_window' => ['Split-screen / Layar Mengambang', 'danger'],
+                                        'lainnya' => ['Lainnya', 'secondary'],
                                     ];
                                     $vLabel = $vLabels[$vType] ?? [$vType, 'secondary'];
+                                    $vTahap = $logData['tahap'] ?? null;
                                 @endphp
                                 <span class="badge-ios {{ $vLabel[1] }}">
                                     <i class="bi bi-exclamation-circle-fill"></i> {{ $vLabel[0] }}
                                 </span>
+                                @if($vTahap === 'peringatan')
+                                    <div class="mt-1">
+                                        <span class="badge-ios warning" title="Siswa masih bisa melanjutkan ujian">
+                                            Peringatan {{ $logData['peringatan_ke'] ?? '?' }}/{{ $logData['batas'] ?? '?' }}
+                                        </span>
+                                    </div>
+                                @elseif($vTahap === 'dihentikan')
+                                    <div class="mt-1">
+                                        <span class="badge-ios danger" title="Jawaban dikumpulkan otomatis">Ujian dihentikan</span>
+                                    </div>
+                                @endif
                             </td>
                             <td style="font-size: 12px; font-family: monospace;">{{ $log->ip_address }}</td>
                             <td>

@@ -19,6 +19,9 @@
     </source>
     <php>
         <env name="APP_ENV" value="testing"/>
+        <!-- APP_URL di .env lokal berisi subfolder (/cbtbm/public); route() di test
+             lalu menghasilkan path yang tidak cocok dengan rute dan semua request 404. -->
+        <env name="APP_URL" value="http://localhost"/>
         <env name="BCRYPT_ROUNDS" value="4"/>
         <env name="CACHE_DRIVER" value="array"/>
         <!-- Dedicated MySQL test DB (not the "cbtbm" dev/prod DB) — kept as mysql

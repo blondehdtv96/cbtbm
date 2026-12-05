@@ -169,6 +169,26 @@ class ExamController extends Controller
             return $this->submitExam($ujian, $peserta);
         }
 
+        $antiCheatEnabled = $this->antiCheatEnabled();
+        $maxTabSwitch = $this->maxTabSwitch();
+        $tabSwitchCount = PesertaUjian::supportsTabSwitchCount() ? (int) $peserta->tab_switch_count : 0;
+
+        // Batas peringatan sudah tercapai tapi ujiannya belum terkumpul, mis.
+        // siswa menutup tab sebelum pengumpulan otomatis selesai lalu membuka
+        // ujian lagi di tab baru. Hitungan di server yang jadi patokan, jadi
+        // toleransinya tidak kembali penuh: ujian langsung dihentikan di sini.
+        if ($antiCheatEnabled && $tabSwitchCount >= $maxTabSwitch) {
+            $this->finalizeViolation(
+                $ujian,
+                $peserta,
+                $siswa,
+                'tab_switch',
+                "Batas pelanggaran ({$maxTabSwitch} kali) sudah tercapai; ujian dibuka ulang setelah halaman ditutup"
+            );
+
+            return redirect()->route('siswa.dashboard');
+        }
+
         // Get ordered soal — soal+opsi content is identical for every peserta of this
         // ujian and doesn't change while the exam is running, so it's cached; per-peserta
         // ordering (random per siswa when metode_soal=random) is applied after the cache read.
@@ -201,12 +221,9 @@ class ExamController extends Controller
             ->pluck('bank_soal_id')
             ->toArray();
 
-        $antiCheatEnabled = SystemSetting::get('anti_cheat_enabled', '1') == '1';
-        $maxTabSwitch = (int) SystemSetting::get('max_tab_switch', 2);
-
         return view('exam.mengerjakan', compact(
             'ujian', 'peserta', 'soals', 'jawabans', 'jawabanFiles', 'raguRagu', 'sisaWaktu', 'waktuBerakhir',
-            'antiCheatEnabled', 'maxTabSwitch'
+            'antiCheatEnabled', 'maxTabSwitch', 'tabSwitchCount'
         ));
     }
 
@@ -582,7 +599,7 @@ class ExamController extends Controller
     {
         try {
             $siswa = auth()->user()->siswa ?? null;
-            $violationType = $request->violation_type;
+            [$violationType, $detail] = $this->sanitizeViolation($request);
 
             // Siswa TIDAK di-logout ke halaman login. Jawaban dikumpulkan
             // otomatis, lalu peserta ditandai "violation_flag" di database
@@ -596,27 +613,7 @@ class ExamController extends Controller
                     ->first();
 
                 if ($peserta) {
-                    // Log violation
-                    ActivityLog::log('cheat_detected', 'ujian',
-                        "Pelanggaran anti-cheat: {$violationType} - {$request->detail}",
-                        [
-                            'siswa_nama' => $siswa->nama,
-                            'siswa_nisn' => $siswa->nisn,
-                            'ujian_nama' => $ujian->nama_ujian,
-                            'kelas' => $siswa->kelas->nama_kelas ?? '-',
-                            'violation_type' => $violationType,
-                            'detail' => $request->detail,
-                        ]);
-
-                    // Submit exam automatically
-                    $this->submitExam($ujian, $peserta);
-
-                    $peserta->update([
-                        'violation_flag' => true,
-                        'violation_type' => $violationType,
-                        'violation_detail' => $request->detail,
-                        'violated_at' => now(),
-                    ]);
+                    $this->finalizeViolation($ujian, $peserta, $siswa, $violationType, $detail);
                 }
             }
 
@@ -627,5 +624,150 @@ class ExamController extends Controller
 
             return redirect()->route('siswa.dashboard')->with('error', 'Terjadi kesalahan saat memproses pelanggaran anti-cheat. Silakan hubungi pengawas.');
         }
+    }
+
+    /**
+     * Catat satu peringatan anti-cheat (pindah tab / DevTools) di server.
+     *
+     * Hitungan disimpan di peserta_ujians.tab_switch_count, bukan hanya di
+     * sessionStorage browser, supaya toleransinya tidak bisa di-reset dengan
+     * membuka ujian di tab baru, dan pengawas bisa melihat setiap peringatan
+     * di monitoring Anti-Cheat, bukan hanya pelanggaran terakhir. Begitu
+     * batas tercapai, ujian langsung dikumpulkan dari sini.
+     */
+    public function antiCheatWarning(Request $request, Ujian $ujian)
+    {
+        $siswa = auth()->user()->siswa ?? null;
+        $maxTabSwitch = $this->maxTabSwitch();
+        $dashboardUrl = route('siswa.dashboard');
+
+        $peserta = $siswa
+            ? PesertaUjian::where('ujian_id', $ujian->id)
+                ->where('siswa_id', $siswa->id)
+                ->where('status', 'sedang')
+                ->first()
+            : null;
+
+        if (!$peserta) {
+            // Ujiannya sudah selesai (mis. sudah dikumpulkan dari tab lain).
+            return response()->json([
+                'finished' => true,
+                'count' => $maxTabSwitch,
+                'max' => $maxTabSwitch,
+                'redirect' => $dashboardUrl,
+            ], 409);
+        }
+
+        if (!$this->antiCheatEnabled()) {
+            return response()->json(['finished' => false, 'count' => 0, 'max' => $maxTabSwitch]);
+        }
+
+        [$violationType, $detail] = $this->sanitizeViolation($request, self::COUNTED_VIOLATIONS);
+
+        if (!PesertaUjian::supportsTabSwitchCount()) {
+            // Kolomnya belum dimigrasi: browser tetap menghitung sendiri.
+            return response()->json(['finished' => false, 'count' => null, 'max' => $maxTabSwitch, 'tracked' => false]);
+        }
+
+        // Increment atomik: dua peringatan yang datang hampir bersamaan
+        // (blur + visibilitychange) tetap terhitung dengan benar.
+        PesertaUjian::whereKey($peserta->id)->increment('tab_switch_count');
+        $count = (int) PesertaUjian::whereKey($peserta->id)->value('tab_switch_count');
+        $peserta->tab_switch_count = $count;
+
+        if ($count >= $maxTabSwitch) {
+            $this->finalizeViolation($ujian, $peserta, $siswa, $violationType, $detail, [
+                'peringatan_ke' => $count,
+                'batas' => $maxTabSwitch,
+            ]);
+
+            return response()->json([
+                'finished' => true,
+                'count' => $count,
+                'max' => $maxTabSwitch,
+                'redirect' => $dashboardUrl,
+            ]);
+        }
+
+        ActivityLog::log('cheat_detected', 'ujian',
+            "Peringatan anti-cheat {$count}/{$maxTabSwitch}: {$violationType} - {$detail}",
+            $this->violationLogData($ujian, $siswa, $violationType, $detail, [
+                'tahap' => 'peringatan',
+                'peringatan_ke' => $count,
+                'batas' => $maxTabSwitch,
+            ]));
+
+        return response()->json(['finished' => false, 'count' => $count, 'max' => $maxTabSwitch]);
+    }
+
+    /** Jenis pelanggaran yang dikenali sistem. */
+    private const VIOLATION_TYPES = ['tab_switch', 'devtools', 'multi_window'];
+
+    /** Jenis pelanggaran yang diberi toleransi (dihitung sampai batas). */
+    private const COUNTED_VIOLATIONS = ['tab_switch', 'devtools'];
+
+    private const VIOLATION_DETAIL_MAX = 500;
+
+    private function antiCheatEnabled(): bool
+    {
+        return SystemSetting::get('anti_cheat_enabled', '1') == '1';
+    }
+
+    private function maxTabSwitch(): int
+    {
+        return max(1, (int) SystemSetting::get('max_tab_switch', 2));
+    }
+
+    /**
+     * Data pelanggaran datang dari browser, jadi tidak dipercaya mentah-mentah:
+     * jenis yang tidak dikenal dicatat sebagai "lainnya" dan detail dipotong,
+     * supaya nilai yang terlalu panjang tidak membuat penyimpanan gagal dan
+     * ujiannya malah tidak terkumpul.
+     *
+     * @return array{0: string, 1: string}
+     */
+    private function sanitizeViolation(Request $request, array $allowed = self::VIOLATION_TYPES): array
+    {
+        $type = (string) $request->input('violation_type', '');
+        $type = in_array($type, $allowed, true) ? $type : 'lainnya';
+
+        $detail = trim(strip_tags((string) $request->input('detail', '')));
+        if ($detail === '') {
+            $detail = 'Tidak ada keterangan';
+        }
+
+        return [$type, \Illuminate\Support\Str::limit($detail, self::VIOLATION_DETAIL_MAX, '…')];
+    }
+
+    private function violationLogData(Ujian $ujian, $siswa, string $type, string $detail, array $extra = []): array
+    {
+        return array_merge([
+            'siswa_nama' => $siswa->nama ?? '-',
+            'siswa_nisn' => $siswa->nisn ?? '-',
+            'ujian_nama' => $ujian->nama_ujian,
+            'kelas' => $siswa->kelas->nama_kelas ?? '-',
+            'violation_type' => $type,
+            'detail' => $detail,
+        ], $extra);
+    }
+
+    /**
+     * Hentikan ujian karena pelanggaran: catat log, kumpulkan jawaban, dan
+     * tandai peserta supaya alert tampil di dashboard siswa.
+     */
+    protected function finalizeViolation(Ujian $ujian, PesertaUjian $peserta, $siswa, string $type, string $detail, array $extra = []): void
+    {
+        ActivityLog::log('cheat_detected', 'ujian',
+            "Pelanggaran anti-cheat: {$type} - {$detail}",
+            $this->violationLogData($ujian, $siswa, $type, $detail, array_merge(['tahap' => 'dihentikan'], $extra)));
+
+        $this->submitExam($ujian, $peserta);
+
+        $peserta->update([
+            'violation_flag' => true,
+            'violation_type' => $type,
+            'violation_detail' => $detail,
+            'violated_at' => now(),
+        ]);
     }
 }

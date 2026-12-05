@@ -807,6 +807,8 @@
         let cheatDetected = false;
         const antiCheatEnabled = @json($antiCheatEnabled);
         const maxTabSwitch = {{ max(1, $maxTabSwitch) }}; // from admin setting "Maksimal Pindah Tab"
+        // Hitungan peringatan yang tersimpan di server (peserta_ujians.tab_switch_count).
+        const serverTabSwitchCount = {{ (int) ($tabSwitchCount ?? 0) }};
 
         // ─── Real-time soal update (Laravel Reverb) ───────────────────────
         // When an admin edits a soal that's part of this ujian while it's
@@ -1121,14 +1123,33 @@
         }
 
         // Save Essay
+        // Essay disimpan 1 detik setelah berhenti mengetik. Yang masih menunggu
+        // dicatat di sini supaya bisa disimpan duluan (flushPendingEssay) sebelum
+        // ujian dikumpulkan otomatis oleh anti-cheat.
+        let pendingEssay = null;
+
         function saveEssay(index, soalId, value) {
             answers[soalId] = value;
             clearTimeout(saveTimeout);
+            pendingEssay = { index, soalId, value };
             saveTimeout = setTimeout(() => {
+                pendingEssay = null;
                 saveAnswer(soalId, value);
                 updateNavState(index, soalId);
                 updateProgress();
             }, 1000);
+        }
+
+        function flushPendingEssay(timeoutMs = 4000) {
+            if (!pendingEssay) return Promise.resolve();
+
+            const { soalId, value } = pendingEssay;
+            pendingEssay = null;
+            clearTimeout(saveTimeout);
+
+            const save = Promise.resolve(saveAnswer(soalId, value)).catch(() => {});
+            const timeout = new Promise(resolve => setTimeout(resolve, timeoutMs));
+            return Promise.race([save, timeout]);
         }
 
         // Upload an image as the answer to an essay question
@@ -1581,7 +1602,37 @@
                     e.preventDefault();
                     return false;
                 }
+
+                // Zoom browser (Ctrl +/−/0) diblokir: zoom mengubah ukuran
+                // viewport sehingga bisa disangka DevTools / split-screen.
+                // Untuk memperbesar gambar soal sudah ada image viewer sendiri.
+                if ((e.ctrlKey || e.metaKey) && ['+', '=', '-', '_', '0'].includes(e.key)) {
+                    e.preventDefault();
+                    return false;
+                }
             });
+
+            // Ctrl+scroll dan pinch di touchpad juga memicu zoom browser.
+            document.addEventListener('wheel', function(e) {
+                if (e.ctrlKey) e.preventDefault();
+            }, { passive: false });
+        }
+
+        // Zoom browser mengubah devicePixelRatio. Kalau berubah, perubahan ukuran
+        // viewport berasal dari zoom (bukan DevTools / split-screen), jadi tiap
+        // detektor memperbarui patokan ukurannya dan tidak menghitung pelanggaran.
+        function currentDpr() {
+            return window.devicePixelRatio || 1;
+        }
+
+        function isPinchZoomed() {
+            return !!window.visualViewport && Math.abs(window.visualViewport.scale - 1) > 0.01;
+        }
+
+        function isTypingElementFocused() {
+            const el = document.activeElement;
+            if (!el) return false;
+            return el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable;
         }
 
         // Pindah tab/browser dihitung setelah grace period untuk menghindari
@@ -1598,7 +1649,10 @@
         function saveTabSwitchCount(value) {
             try { sessionStorage.setItem(tabSwitchStorageKey, String(value)); } catch (error) {}
         }
-        let tabSwitchCount = readTabSwitchCount();
+        // Server jadi patokan utama; sessionStorage hanya cadangan kalau
+        // laporan ke server sempat gagal (mis. koneksi putus sesaat).
+        let tabSwitchCount = Math.max(readTabSwitchCount(), serverTabSwitchCount);
+        saveTabSwitchCount(tabSwitchCount);
 
         const hiddenGraceMs = 1500;
         let hiddenTimer = null;
@@ -1606,25 +1660,103 @@
         let violationAutoSubmitTimer = null;
         let violationSubmitting = false;
 
-        function submitAntiCheatViolation(type, detail) {
+        async function submitAntiCheatViolation(type, detail) {
             if (violationSubmitting) return;
             violationSubmitting = true;
             clearTimeout(hiddenTimer);
             clearTimeout(violationAutoSubmitTimer);
             clearInterval(devToolsCheck);
 
+            // Simpan dulu essay yang belum sempat tersimpan sebelum dikumpulkan.
+            await flushPendingEssay();
+
             document.getElementById('violationTypeInput').value = type;
             document.getElementById('violationDetailInput').value = detail;
             document.getElementById('antiCheatForm').submit();
         }
 
-        function registerTabSwitchViolation(type = 'tab_switch', detail = 'Siswa berpindah tab atau membuka aplikasi/browser lain') {
+        // Laporkan peringatan ke server. Mengembalikan null kalau gagal
+        // (jaringan / server), supaya browser tetap menghitung sendiri.
+        async function reportWarningToServer(type, detail) {
+            const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const abortTimer = controller ? setTimeout(() => controller.abort(), 6000) : null;
+
+            try {
+                const response = await fetch(`/exam/${ujianId}/anti-cheat/warning`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-TOKEN': csrfToken,
+                        'Accept': 'application/json',
+                    },
+                    body: JSON.stringify({ violation_type: type, detail }),
+                    signal: controller ? controller.signal : undefined,
+                });
+
+                // 409 = ujian sudah tidak berjalan (sudah dikumpulkan).
+                if (!response.ok && response.status !== 409) return null;
+                return await response.json();
+            } catch (error) {
+                console.warn('[ANTI-CHEAT] Gagal melapor ke server, memakai hitungan lokal.', error);
+                return null;
+            } finally {
+                if (abortTimer) clearTimeout(abortTimer);
+            }
+        }
+
+        function goToDashboardAfterViolation(url) {
+            window.location.href = url || '{{ route('siswa.dashboard') }}';
+        }
+
+        let warningInFlight = false;
+
+        async function registerTabSwitchViolation(type = 'tab_switch', detail = 'Siswa berpindah tab atau membuka aplikasi/browser lain') {
+            if (cheatDetected || violationSubmitting || warningInFlight) return;
+            warningInFlight = true;
+
+            let result = null;
+            try {
+                // Essay yang masih menunggu disimpan duluan, karena server
+                // langsung mengumpulkan ujian kalau batas tercapai.
+                await flushPendingEssay();
+                result = await reportWarningToServer(type, detail);
+            } finally {
+                warningInFlight = false;
+            }
+
             if (cheatDetected || violationSubmitting) return;
 
-            tabSwitchCount++;
+            if (result && typeof result.count === 'number') {
+                tabSwitchCount = Math.max(result.count, tabSwitchCount);
+            } else {
+                tabSwitchCount++;
+            }
             saveTabSwitchCount(tabSwitchCount);
             console.warn(`⚠️ Anti-cheat detected! Count: ${tabSwitchCount}/${maxTabSwitch}`);
 
+            // Server sudah mengumpulkan ujiannya: tinggal arahkan ke dashboard.
+            if (result && result.finished) {
+                cheatDetected = true;
+                violationSubmitting = true;
+                clearTimeout(hiddenTimer);
+                clearInterval(devToolsCheck);
+
+                const finalMessage = type === 'devtools'
+                    ? 'Developer Tools terdeteksi saat ujian berlangsung.'
+                    : 'Anda terdeteksi meninggalkan tab atau browser ujian.';
+
+                showAlert(`${finalMessage}\n\nBatas pelanggaran (${maxTabSwitch} kali) telah tercapai. Jawaban Anda sudah dikumpulkan otomatis dan Anda akan diarahkan ke dashboard.`, {
+                    title: 'Ujian Dihentikan oleh Anti-Cheat',
+                    type: 'danger',
+                    okText: 'Kembali ke Dashboard',
+                }).then(() => goToDashboardAfterViolation(result.redirect));
+
+                violationAutoSubmitTimer = setTimeout(() => goToDashboardAfterViolation(result.redirect), 10000);
+                return;
+            }
+
+            // Cadangan kalau server tidak bisa dihubungi: batas dihitung di browser
+            // dan ujian dikumpulkan lewat form anti-cheat biasa.
             if (tabSwitchCount >= maxTabSwitch) {
                 cheatDetected = true;
                 clearTimeout(hiddenTimer);
@@ -1708,13 +1840,44 @@
             window.addEventListener('focus', handleAwayCheck);
             document.addEventListener('app-popup:closed', () => setTimeout(handleAwayCheck, 650));
 
+            // DevTools yang menempel di jendela memperbesar selisih ukuran jendela
+            // luar dan dalam. Yang dibandingkan adalah PERTAMBAHAN selisih itu dari
+            // patokan saat halaman dibuka, bukan selisih mentahnya: zoom browser
+            // (termasuk zoom yang tersimpan dari kunjungan sebelumnya), sidebar
+            // browser, dan toolbar tidak boleh dianggap DevTools.
             let devToolsWarned = false;
+            let devToolsBaseDpr = currentDpr();
+            let devToolsBaseW = Math.max(0, window.outerWidth - window.innerWidth);
+            let devToolsBaseH = Math.max(0, window.outerHeight - window.innerHeight);
+
+            function resetDevToolsBaseline() {
+                devToolsBaseDpr = currentDpr();
+                devToolsBaseW = Math.max(0, window.outerWidth - window.innerWidth);
+                devToolsBaseH = Math.max(0, window.outerHeight - window.innerHeight);
+            }
+
             devToolsCheck = setInterval(function() {
                 if (cheatDetected || violationSubmitting || window.AppPopup?.isOpen()) return;
 
+                if (Math.abs(currentDpr() - devToolsBaseDpr) > 0.001) {
+                    // Zoom browser berubah lewat menu: perbarui patokan.
+                    resetDevToolsBaseline();
+                    devToolsWarned = false;
+                    return;
+                }
+
+                // Keyboard HP memperkecil innerHeight saat mengetik essay.
+                if (isTypingElementFocused() || isPinchZoomed()) return;
+
                 const threshold = 160;
-                const isOpen = window.outerWidth - window.innerWidth > threshold ||
-                    window.outerHeight - window.innerHeight > threshold;
+                const offsetW = window.outerWidth - window.innerWidth;
+                const offsetH = window.outerHeight - window.innerHeight;
+                const isOpen = offsetW - devToolsBaseW > threshold ||
+                    offsetH - devToolsBaseH > threshold;
+
+                // Patokan ikut turun kalau jendela kembali normal (mis. sidebar ditutup).
+                if (offsetW < devToolsBaseW) devToolsBaseW = Math.max(0, offsetW);
+                if (offsetH < devToolsBaseH) devToolsBaseH = Math.max(0, offsetH);
 
                 if (isOpen && !devToolsWarned) {
                     devToolsWarned = true;
@@ -1734,24 +1897,29 @@
             let baselineInnerWidth = window.innerWidth;
             let baselineInnerHeight = window.innerHeight;
             let baselineOrientation = baselineInnerWidth > baselineInnerHeight ? 'landscape' : 'portrait';
+            let baselineViewportDpr = currentDpr();
             let multiWindowTimer = null;
             let multiWindowWarned = false;
-
-            function isTypingElementFocused() {
-                const el = document.activeElement;
-                if (!el) return false;
-                return el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable;
-            }
 
             function resetViewportBaseline() {
                 baselineInnerWidth = window.innerWidth;
                 baselineInnerHeight = window.innerHeight;
                 baselineOrientation = baselineInnerWidth > baselineInnerHeight ? 'landscape' : 'portrait';
+                baselineViewportDpr = currentDpr();
             }
 
             function checkMultiWindow() {
                 if (cheatDetected || violationSubmitting || window.AppPopup?.isOpen()) return;
-                if (isTypingElementFocused()) { clearTimeout(multiWindowTimer); return; }
+                if (isTypingElementFocused()) { clearTimeout(multiWindowTimer); multiWindowTimer = null; return; }
+
+                // Zoom browser / pinch-zoom memperkecil viewport tanpa ada jendela lain.
+                if (Math.abs(currentDpr() - baselineViewportDpr) > 0.001) {
+                    clearTimeout(multiWindowTimer);
+                    multiWindowTimer = null;
+                    resetViewportBaseline();
+                    return;
+                }
+                if (isPinchZoomed()) { clearTimeout(multiWindowTimer); multiWindowTimer = null; return; }
 
                 const currentOrientation = window.innerWidth > window.innerHeight ? 'landscape' : 'portrait';
                 if (currentOrientation !== baselineOrientation) {
@@ -1770,6 +1938,7 @@
                     multiWindowTimer = setTimeout(function() {
                         multiWindowTimer = null;
                         if (isTypingElementFocused() || cheatDetected || violationSubmitting) return;
+                        if (isPinchZoomed() || Math.abs(currentDpr() - baselineViewportDpr) > 0.001) return;
                         if (!multiWindowWarned) {
                             multiWindowWarned = true;
                             registerCriticalViolation('multi_window', 'Tampilan ujian terdeteksi menyusut mendadak (kemungkinan split-screen, layar mengambang, atau pop-up view aktif)');

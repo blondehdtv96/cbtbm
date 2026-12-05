@@ -151,6 +151,12 @@
                                         <i class="bi bi-shield-exclamation me-1"></i>Pelanggaran
                                     </span>
                                 </div>
+                            @elseif(($peserta->tab_switch_count ?? 0) > 0)
+                                <div class="mt-1">
+                                    <span class="badge-ios warning" title="Jumlah peringatan anti-cheat (pindah tab / DevTools) selama ujian">
+                                        <i class="bi bi-exclamation-triangle me-1"></i>{{ $peserta->tab_switch_count }}x peringatan
+                                    </span>
+                                </div>
                             @endif
                         </td>
                         <td style="text-align:center;font-size:12px;">

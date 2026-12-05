@@ -223,4 +223,5 @@ Route::middleware(['auth', 'role:siswa'])->prefix('exam')->name('exam.')->group(
     Route::post('/{ujian}/submit', [ExamController::class , 'submit'])->name('submit');
     Route::get('/{ujian}/result', [ExamController::class , 'result'])->name('result');
     Route::post('/{ujian}/anti-cheat', [ExamController::class , 'antiCheatViolation'])->middleware('throttle.custom:30,1')->name('anti-cheat');
+    Route::post('/{ujian}/anti-cheat/warning', [ExamController::class , 'antiCheatWarning'])->middleware('throttle.custom:30,1')->name('anti-cheat.warning');
 });
