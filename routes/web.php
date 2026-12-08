@@ -22,7 +22,7 @@ use App\Http\Controllers\ReviewSoalController;
 /* |-------------------------------------------------------------------------- | Web Routes |-------------------------------------------------------------------------- */
 
 // Auth Routes
-Route::get('/', fn() => redirect()->route('staff.login'));
+Route::get('/', fn() => redirect()->route('login'));
 Route::get('/login', [LoginController::class , 'showLoginForm'])->name('login');
 Route::post('/login', [LoginController::class , 'login'])->middleware('throttle.custom:5,1')->name('login.process');
 
@@ -202,6 +202,7 @@ Route::middleware(['auth', 'role:superadmin,admin'])->group(function () {
     Route::get('/status-peserta', [StatusPesertaController::class , 'index'])->name('status-peserta.index');
     Route::get('/status-peserta/{ujian}', [StatusPesertaController::class , 'show'])->name('status-peserta.show');
     Route::post('/status-peserta/{ujian}/peserta/{peserta}/reset', [StatusPesertaController::class , 'resetPeserta'])->name('status-peserta.reset-peserta');
+    Route::post('/status-peserta/{ujian}/reset-semua', [StatusPesertaController::class , 'resetSemua'])->name('status-peserta.reset-semua');
 });
 
 // Siswa Routes
