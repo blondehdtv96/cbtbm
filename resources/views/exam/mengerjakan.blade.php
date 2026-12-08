@@ -782,6 +782,14 @@
         let currentSoal = 0;
         const totalSoal = {{ $soals->count() }};
         let sisaWaktu = {{ $sisaWaktu }};
+        // Waktu berakhir dihitung dari jam perangkat, bukan dari hitung-mundur
+        // setInterval: di HP, setInterval melambat/berhenti saat layar mati atau
+        // aplikasi di-background, sehingga timer siswa tertinggal dari server.
+        const examEndsAt = Date.now() + sisaWaktu * 1000;
+        const dashboardUrl = @json(route('siswa.dashboard'));
+        let examClosed = false;
+        let timerInterval = null;
+        let timeUpHandled = false;
         let answers = @json($jawabans);
         let answerFiles = @json($jawabanFiles);
         let raguMap = @json(array_flip($raguRagu));
@@ -1043,9 +1051,37 @@
 
         // Timer
         async function updateTimer() {
+            if (examClosed) return;
+            sisaWaktu = Math.max(0, Math.ceil((examEndsAt - Date.now()) / 1000));
+
             if (sisaWaktu <= 0) {
-                // Waktu habis - simpan semua jawaban dulu
-                await saveAllAnswers();
+                // Hanya dijalankan SEKALI. Dulu blok ini dipanggil ulang tiap detik
+                // oleh setInterval, dan kalau ada jawaban yang gagal disimpan,
+                // pengumpulan dibatalkan lalu diulang terus tanpa henti sampai
+                // halaman ditutup (puluhan request per detik ke server).
+                if (timeUpHandled) return;
+                timeUpHandled = true;
+                clearInterval(timerInterval);
+                document.getElementById('timerDisplay').textContent = '00:00:00';
+                if (typeof AppLoading !== 'undefined') {
+                    AppLoading.show('Waktu habis, mengumpulkan jawaban...', { immediate: true });
+                }
+
+                try {
+                    await saveAllAnswers({ silent: true });
+                } catch (e) {
+                    if (examClosed) return;
+                    // Satu kali percobaan lagi setelah jeda singkat.
+                    await new Promise(resolve => setTimeout(resolve, 3000));
+                    try {
+                        await saveAllAnswers({ silent: true });
+                    } catch (e2) {
+                        if (examClosed) return;
+                    }
+                }
+
+                // Tetap dikumpulkan walau ada yang gagal: server menilai jawaban yang
+                // sudah tersimpan, dan mengulang terus tidak akan membuatnya berhasil.
                 setTimeout(() => {
                     document.getElementById('submitForm').submit();
                 }, 500);
@@ -1067,11 +1103,17 @@
                 timer.classList.add('warning');
             }
 
-            sisaWaktu--;
         }
 
-        setInterval(updateTimer, 1000);
+        timerInterval = setInterval(updateTimer, 1000);
         updateTimer();
+
+        // Jangan pakai lagi halaman soal dari cache tombol Back (mis. setelah
+        // ujian dikumpulkan): muat ulang supaya server yang menentukan. Ujian
+        // yang sudah selesai otomatis diarahkan ke dashboard.
+        window.addEventListener('pageshow', (event) => {
+            if (event.persisted) window.location.reload();
+        });
 
         // Navigation
         function goToSoal(index) {
@@ -1115,6 +1157,7 @@
                 })
                 .catch(err => {
                     console.error(`[SELECT ERROR] Soal ${soalId}:`, err);
+                    if (err && err.examClosed) return;
                     showAlert(`Jawaban soal nomor ${index + 1} gagal disimpan!\n\nSilakan pilih jawaban lagi atau hubungi pengawas.`, { title: 'Gagal Disimpan', type: 'danger' });
                 });
             
@@ -1248,22 +1291,54 @@
             updateNavState(index, soalId);
         }
 
+        // Server membalas 403 = ujian ini sudah tidak berstatus "sedang" (sudah
+        // dikumpulkan, mis. dari tab/perangkat lain, waktu habis, atau halaman
+        // dibuka lagi lewat tombol Back). Jawaban setelah itu tidak akan pernah
+        // tersimpan, jadi hentikan semuanya dan beri tahu siswa dengan jelas
+        // daripada membiarkannya terus menjawab tanpa ada yang tersimpan.
+        function handleExamClosed() {
+            if (examClosed) return;
+            examClosed = true;
+            if (timerInterval) clearInterval(timerInterval);
+            clearTimeout(saveTimeout);
+            if (typeof AppLoading !== 'undefined') AppLoading.forceHide();
+
+            let pergi = false;
+            const keDashboard = () => {
+                if (pergi) return;
+                pergi = true;
+                window.location.href = dashboardUrl;
+            };
+            Promise.resolve(showAlert(
+                'Ujian Anda sudah dikumpulkan atau sesi ujian sudah ditutup, sehingga jawaban tidak bisa disimpan lagi.\n\n' +
+                'Jika Anda belum selesai mengerjakan, segera hubungi pengawas agar ujian Anda di-reset. Jawaban yang sudah tersimpan tidak akan hilang.',
+                { title: 'Ujian Sudah Ditutup', type: 'warning' }
+            )).finally(keDashboard);
+            setTimeout(keDashboard, 10000);
+        }
+
+        function examClosedError() {
+            const err = new Error('Ujian sudah ditutup (HTTP 403)');
+            err.examClosed = true;
+            return err;
+        }
+
         // Save via AJAX
-        function saveAnswer(soalId, jawaban, isRagu = null) {
+        // silent: tanpa popup per soal (dipakai saveAllAnswers, yang cukup
+        // menampilkan satu ringkasan, bukan satu popup untuk setiap soal).
+        function saveAnswer(soalId, jawaban, isRagu = null, { silent = false } = {}) {
+            if (examClosed) return Promise.reject(examClosedError());
+
             const data = {
                 bank_soal_id: soalId,
                 jawaban: jawaban,
             };
             if (isRagu !== null) data.is_ragu = isRagu ? 1 : 0;
 
-            console.log('[SAVE] Preparing to save:', data);
-
             // Use relative URL to avoid APP_URL mismatch
             const url = `/exam/${ujianId}/save-jawaban`;
-            console.log('[SAVE] URL:', url);
-            console.log('[SAVE] CSRF Token:', csrfToken ? 'Present' : 'MISSING!');
-            
-            return fetch(url, {
+
+            const kirim = () => fetch(url, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -1271,61 +1346,33 @@
                     'Accept': 'application/json',
                 },
                 body: JSON.stringify(data),
-            })
-            .then(response => {
-                console.log('[SAVE] Response status:', response.status, response.statusText);
-                
+            }).then(response => {
+                if (response.status === 403) {
+                    handleExamClosed();
+                    throw examClosedError();
+                }
                 if (!response.ok) {
-                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                    const err = new Error(`HTTP ${response.status}`);
+                    err.status = response.status;
+                    throw err;
                 }
                 return response.json();
-            })
-            .then(data => {
-                console.log('[SAVE] ✓ Success:', soalId, data);
-                
-                // Verify data was saved
-                if (data.success && data.data) {
-                    console.log('[SAVE] ✓ Verified - jawaban_dipilih:', data.data.jawaban_dipilih);
-                } else {
-                    console.warn('[SAVE] ⚠ Success but no data returned');
-                }
-                
-                return data;
-            })
-            .catch(err => {
-                console.error('[SAVE] ✗ Error for soal', soalId, ':', err);
-                console.error('[SAVE] ✗ Error details:', {
-                    message: err.message,
-                    stack: err.stack,
-                    data: data
-                });
-                
-                // Retry once
-                console.log('[SAVE] Retrying...');
-                return fetch(url, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'X-CSRF-TOKEN': csrfToken,
-                        'Accept': 'application/json',
-                    },
-                    body: JSON.stringify(data),
-                })
-                .then(response => {
-                    if (!response.ok) {
-                        throw new Error(`Retry failed: HTTP ${response.status}`);
-                    }
-                    return response.json();
-                })
-                .then(data => {
-                    console.log('[SAVE] ✓ Retry successful:', soalId);
-                    return data;
-                })
-                .catch(err2 => {
-                    console.error('[SAVE] ✗ Retry failed:', err2);
-                    showAlert(`Gagal menyimpan jawaban!\n\nSoal ID: ${soalId}\nJawaban: ${jawaban}\n\nError: ${err2.message}\n\nSilakan screenshot ini dan hubungi pengawas!`, { title: 'Gagal Menyimpan', type: 'danger' });
-                    throw err2;
-                });
+            });
+
+            return kirim().catch(err => {
+                if (err.examClosed) throw err;
+                console.warn('[SAVE] Gagal, mencoba lagi:', soalId, err.message);
+
+                // 429 = terlalu banyak request; beri jeda lebih lama sebelum mencoba lagi.
+                const jeda = err.status === 429 ? 2000 : 500;
+                return new Promise(resolve => setTimeout(resolve, jeda))
+                    .then(kirim)
+                    .catch(err2 => {
+                        if (err2.examClosed) throw err2;
+                        console.error('[SAVE] Retry failed:', soalId, err2);
+                        if (!silent) showAlert(`Gagal menyimpan jawaban!\n\nSoal ID: ${soalId}\nJawaban: ${jawaban}\n\nError: Retry failed: ${err2.message}\n\nSilakan screenshot ini dan hubungi pengawas!`, { title: 'Gagal Menyimpan', type: 'danger' });
+                        throw err2;
+                    });
             });
         }
 
@@ -1494,6 +1541,7 @@
                 }
                 catch (error) {
                     AppLoading.forceHide();
+                    if (error && error.examClosed) return;
                     throw error;
                 }
                 // Tunggu sebentar untuk memastikan request selesai
@@ -1508,7 +1556,7 @@
         // menikmati retry otomatis yang sudah ada di sana, dan pakai
         // allSettled (bukan Promise.all) supaya satu jawaban yang gagal tidak
         // menggagalkan penyimpanan jawaban lain di momen paling kritis ini.
-        async function saveAllAnswers() {
+        async function saveAllAnswers({ silent = false } = {}) {
             console.log('=== SAVING ALL ANSWERS ===');
             console.log('Total answers in memory:', Object.keys(answers).length);
             console.log('Answers object:', answers);
@@ -1517,16 +1565,18 @@
 
             const results = await Promise.allSettled(entries.map(([soalId, jawaban]) => {
                 const isRagu = raguMap[soalId] ? true : false;
-                return saveAnswer(parseInt(soalId), jawaban || '', isRagu);
+                return saveAnswer(parseInt(soalId), jawaban || '', isRagu, { silent: true });
             }));
 
             const failed = results.filter(r => r.status === 'rejected');
+
+            if (examClosed) throw examClosedError();
 
             if (failed.length === 0) {
                 console.log(`✓✓✓ ALL ${entries.length} ANSWERS SAVED SUCCESSFULLY ✓✓✓`);
             } else {
                 console.error(`✗✗✗ ${failed.length}/${entries.length} ANSWERS FAILED TO SAVE:`, failed);
-                showAlert(`${failed.length} jawaban gagal disimpan setelah dicoba ulang! Periksa koneksi internet Anda lalu coba kumpulkan lagi.`, { title: 'Gagal Menyimpan', type: 'danger' });
+                if (!silent) showAlert(`${failed.length} jawaban gagal disimpan setelah dicoba ulang! Periksa koneksi internet Anda lalu coba kumpulkan lagi.`, { title: 'Gagal Menyimpan', type: 'danger' });
                 throw new Error(`${failed.length} answers failed to save`);
             }
         }
