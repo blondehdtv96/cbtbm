@@ -98,6 +98,18 @@
             <a href="{{ route('status-peserta.show', $ujian) }}" class="btn btn-ios btn-ios-light btn-ios-sm"><i class="bi bi-x-lg"></i> Reset</a>
             @endif
         </form>
+        @php $jumlahBisaReset = $stats['sedang'] + $stats['selesai']; @endphp
+        <button type="button" id="btnResetTerpilih" class="btn btn-ios btn-ios-sm btn-ios-warning" data-no-loading
+                onclick="openResetTerpilihModal()" disabled
+                title="Centang peserta di tabel untuk mereset beberapa sekaligus">
+            <i class="bi bi-check2-square"></i> <span>Reset Terpilih (<span id="jumlahTerpilih">0</span>)</span>
+        </button>
+        <button type="button" class="btn btn-ios btn-ios-sm btn-ios-danger" data-no-loading
+                data-bs-toggle="modal" data-bs-target="#resetSemuaModal"
+                {{ $jumlahBisaReset === 0 ? 'disabled' : '' }}
+                title="{{ $jumlahBisaReset === 0 ? 'Belum ada peserta yang mulai mengerjakan' : 'Reset banyak peserta sekaligus' }}">
+            <i class="bi bi-arrow-counterclockwise"></i> Reset Semua
+        </button>
     </div>
 
     {{-- Peserta Table --}}
@@ -106,6 +118,10 @@
             <table class="table-ios">
                 <thead>
                     <tr>
+                        <th style="width:36px;text-align:center;">
+                            <input type="checkbox" class="form-check-input" id="pilihSemuaPeserta"
+                                   title="Pilih semua peserta yang bisa direset (yang tampil di tabel)">
+                        </th>
                         <th style="width:50px;">#</th>
                         <th>Nama Siswa</th>
                         <th>Kelas</th>
@@ -129,6 +145,12 @@
                         }
                     @endphp
                     <tr>
+                        <td style="text-align:center;">
+                            @if(in_array($peserta->status, ['sedang', 'selesai']))
+                                <input type="checkbox" class="form-check-input pilih-peserta" value="{{ $peserta->id }}"
+                                       data-nama="{{ $peserta->siswa->nama ?? '-' }}">
+                            @endif
+                        </td>
                         <td style="text-align:center;color:#94a3b8;font-weight:600;">{{ $i + 1 }}</td>
                         <td>
                             <div style="font-weight:600;">{{ $peserta->siswa->nama ?? '-' }}</div>
@@ -202,7 +224,7 @@
                     </tr>
                     @empty
                     <tr>
-                        <td colspan="10" class="text-center py-4">
+                        <td colspan="11" class="text-center py-4">
                             <i class="bi bi-people" style="font-size:2rem;color:#cbd5e1;"></i>
                             <p style="color:#94a3b8;font-size:13px;margin-top:8px;">Belum ada peserta untuk ujian ini.</p>
                         </td>
@@ -266,7 +288,150 @@
     </div></div>
 </div>
 
+{{-- Reset Peserta Terpilih Modal --}}
+<div class="modal fade modal-ios" id="resetTerpilihModal" tabindex="-1">
+    <div class="modal-dialog"><div class="modal-content">
+        <div class="modal-header">
+            <h5 class="modal-title"><i class="bi bi-check2-square me-2"></i>Reset Peserta Terpilih</h5>
+            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <form method="POST" action="{{ route('status-peserta.reset-semua', $ujian) }}" id="resetTerpilihForm">
+            @csrf
+            <input type="hidden" name="cakupan" value="terpilih">
+            <div id="resetTerpilihIds"></div>
+            <div class="modal-body">
+                <p class="mb-2">Reset <strong id="resetTerpilihJumlah">0</strong> peserta berikut:</p>
+                <div id="resetTerpilihDaftar" style="max-height:140px;overflow-y:auto;font-size:12px;background:var(--bg-secondary);border-radius:10px;padding:8px 12px;margin-bottom:12px;"></div>
+                <div class="alert alert-info alert-ios" style="font-size:12px;">
+                    <i class="bi bi-info-circle-fill me-1"></i>
+                    Status dikembalikan ke "Sedang", alert pelanggaran dibersihkan, dan semua jawaban yang sudah
+                    tersimpan <strong>tidak dihapus</strong>.
+                </div>
+                <div class="mb-3">
+                    <label class="form-label-ios">Sisa Waktu Baru (menit)</label>
+                    <input type="number" name="menit" class="form-control-ios w-100" min="1" max="{{ $ujian->durasi_menit }}" value="{{ $ujian->durasi_menit }}" required>
+                    <small class="text-muted">Berlaku sama untuk semua peserta terpilih. Maks. {{ $ujian->durasi_menit }} menit.</small>
+                </div>
+                <div class="mb-2">
+                    <label class="form-label-ios">Catatan Kendala (opsional)</label>
+                    <textarea name="catatan" class="form-control-ios w-100" rows="2" placeholder="mis. Listrik padam di Lab 2, koneksi terputus, dsb."></textarea>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-ios btn-ios-light" data-bs-dismiss="modal">Batal</button>
+                <button type="submit" class="btn btn-ios btn-ios-warning">
+                    <i class="bi bi-arrow-counterclockwise"></i> Reset Terpilih
+                </button>
+            </div>
+        </form>
+    </div></div>
+</div>
+
+{{-- Reset Semua Peserta Modal --}}
+<div class="modal fade modal-ios" id="resetSemuaModal" tabindex="-1">
+    <div class="modal-dialog"><div class="modal-content">
+        <div class="modal-header">
+            <h5 class="modal-title"><i class="bi bi-arrow-counterclockwise me-2"></i>Reset Semua Peserta</h5>
+            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <form method="POST" action="{{ route('status-peserta.reset-semua', $ujian) }}" id="resetSemuaForm">
+            @csrf
+            <div class="modal-body">
+                <div class="alert alert-info alert-ios" style="font-size:12px;">
+                    <i class="bi bi-info-circle-fill me-1"></i>
+                    Sama seperti reset per siswa: status dikembalikan ke "Sedang", alert pelanggaran dibersihkan, dan
+                    semua jawaban yang sudah tersimpan <strong>tidak dihapus</strong>. Peserta yang belum mulai tidak ikut diproses.
+                </div>
+                <div class="mb-3">
+                    <label class="form-label-ios">Peserta yang direset</label>
+                    <select name="cakupan" id="resetSemuaCakupan" class="form-select-ios w-100" required>
+                        <option value="semua" data-jumlah="{{ $stats['sedang'] + $stats['selesai'] }}">Semua yang sudah mulai ({{ $stats['sedang'] + $stats['selesai'] }} peserta)</option>
+                        <option value="sedang" data-jumlah="{{ $stats['sedang'] }}">Hanya yang sedang mengerjakan ({{ $stats['sedang'] }} peserta)</option>
+                        <option value="selesai" data-jumlah="{{ $stats['selesai'] }}">Hanya yang sudah selesai ({{ $stats['selesai'] }} peserta)</option>
+                        <option value="pelanggaran">Hanya yang terkena alert pelanggaran</option>
+                    </select>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label-ios">Sisa Waktu Baru (menit)</label>
+                    <input type="number" name="menit" class="form-control-ios w-100" min="1" max="{{ $ujian->durasi_menit }}" value="{{ $ujian->durasi_menit }}" required>
+                    <small class="text-muted">Berlaku sama untuk semua peserta yang direset. Maks. {{ $ujian->durasi_menit }} menit.</small>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label-ios">Catatan Kendala (opsional)</label>
+                    <textarea name="catatan" class="form-control-ios w-100" rows="2" placeholder="mis. Server down, listrik padam satu lab, dsb."></textarea>
+                </div>
+                <div class="mb-2">
+                    <label class="form-label-ios">Ketik <strong>RESET</strong> untuk konfirmasi</label>
+                    <input type="text" name="konfirmasi" id="resetSemuaKonfirmasi" class="form-control-ios w-100" autocomplete="off" placeholder="RESET" required>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-ios btn-ios-light" data-bs-dismiss="modal">Batal</button>
+                <button type="submit" id="resetSemuaSubmit" class="btn btn-ios btn-ios-danger" disabled>
+                    <i class="bi bi-arrow-counterclockwise"></i> Reset Semua
+                </button>
+            </div>
+        </form>
+    </div></div>
+</div>
+
 @push('scripts')
+<script>
+(function () {
+    const pilihSemua = document.getElementById('pilihSemuaPeserta');
+    const tombol = document.getElementById('btnResetTerpilih');
+    const label = document.getElementById('jumlahTerpilih');
+    const semuaCheckbox = () => Array.from(document.querySelectorAll('.pilih-peserta'));
+    const terpilih = () => semuaCheckbox().filter(cb => cb.checked);
+
+    function perbarui() {
+        const n = terpilih().length;
+        const total = semuaCheckbox().length;
+        label.textContent = n;
+        tombol.disabled = n === 0;
+        if (pilihSemua) {
+            pilihSemua.checked = total > 0 && n === total;
+            pilihSemua.indeterminate = n > 0 && n < total;
+            pilihSemua.disabled = total === 0;
+        }
+    }
+
+    pilihSemua?.addEventListener('change', function () {
+        semuaCheckbox().forEach(cb => cb.checked = this.checked);
+        perbarui();
+    });
+    document.addEventListener('change', function (e) {
+        if (e.target.classList.contains('pilih-peserta')) perbarui();
+    });
+
+    window.openResetTerpilihModal = function () {
+        const dipilih = terpilih();
+        if (dipilih.length === 0) return;
+        const wadahId = document.getElementById('resetTerpilihIds');
+        const daftar = document.getElementById('resetTerpilihDaftar');
+        wadahId.innerHTML = '';
+        daftar.innerHTML = '';
+        dipilih.forEach(cb => {
+            const input = document.createElement('input');
+            input.type = 'hidden';
+            input.name = 'peserta_ids[]';
+            input.value = cb.value;
+            wadahId.appendChild(input);
+            const baris = document.createElement('div');
+            baris.textContent = '• ' + cb.dataset.nama;
+            daftar.appendChild(baris);
+        });
+        document.getElementById('resetTerpilihJumlah').textContent = dipilih.length;
+        new bootstrap.Modal(document.getElementById('resetTerpilihModal')).show();
+    };
+
+    perbarui();
+})();
+
+document.getElementById('resetSemuaKonfirmasi')?.addEventListener('input', function () {
+    document.getElementById('resetSemuaSubmit').disabled = this.value.trim() !== 'RESET';
+});
+</script>
 <script>
 function openResetModal(pesertaId, namaSiswa, status, menjawab, adaPelanggaran) {
     document.getElementById('resetForm').action = "{{ url('status-peserta/'.$ujian->id.'/peserta') }}/" + pesertaId + "/reset";
