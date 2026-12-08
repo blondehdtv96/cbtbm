@@ -221,10 +221,13 @@ class ExamController extends Controller
             ->pluck('bank_soal_id')
             ->toArray();
 
-        return view('exam.mengerjakan', compact(
+        // no-store: halaman soal tidak boleh dibuka lagi dari cache browser (tombol
+        // Back setelah ujian dikumpulkan). Kalau tidak, siswa melihat soal seolah
+        // ujian masih berjalan, padahal setiap jawaban ditolak server (HTTP 403).
+        return response()->view('exam.mengerjakan', compact(
             'ujian', 'peserta', 'soals', 'jawabans', 'jawabanFiles', 'raguRagu', 'sisaWaktu', 'waktuBerakhir',
             'antiCheatEnabled', 'maxTabSwitch', 'tabSwitchCount'
-        ));
+        ))->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     }
 
     /**

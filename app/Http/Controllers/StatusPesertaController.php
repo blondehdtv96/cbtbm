@@ -177,4 +177,106 @@ class StatusPesertaController extends Controller
 
         return back()->with('success', $successMessage);
     }
+
+    /**
+     * Reset massal semua peserta pada satu ujian (mis. server/listrik/jaringan
+     * sekolah bermasalah sehingga satu ruangan/angkatan terputus bersamaan).
+     *
+     * Perilakunya sama persis dengan resetPeserta() tapi untuk banyak peserta
+     * sekaligus: status dikembalikan ke 'sedang' dengan sisa waktu baru, alert
+     * anti-cheat dibersihkan, dan jawaban yang sudah tersimpan TIDAK disentuh.
+     * Peserta yang belum mulai tidak ikut diproses.
+     */
+    public function resetSemua(Request $request, Ujian $ujian)
+    {
+        $request->validate([
+            'cakupan' => 'required|in:semua,sedang,selesai,pelanggaran,terpilih',
+            'peserta_ids' => 'required_if:cakupan,terpilih|array',
+            'peserta_ids.*' => 'integer',
+            'menit' => 'required|integer|min:1|max:'.$ujian->durasi_menit,
+            'catatan' => 'nullable|string|max:500',
+            // Reset beberapa peserta yang dicentang manual cukup konfirmasi biasa;
+            // ketik RESET hanya diwajibkan untuk reset massal berdasarkan status.
+            'konfirmasi' => 'exclude_if:cakupan,terpilih|required|in:RESET',
+        ], [
+            'peserta_ids.required_if' => 'Pilih minimal satu peserta yang akan direset.',
+            'menit.max' => 'Sisa waktu tidak boleh melebihi durasi ujian ('.$ujian->durasi_menit.' menit).',
+            'konfirmasi.in' => 'Ketik RESET (huruf besar) untuk konfirmasi reset semua peserta.',
+            'konfirmasi.required' => 'Ketik RESET (huruf besar) untuk konfirmasi reset semua peserta.',
+        ]);
+
+        $query = PesertaUjian::where('ujian_id', $ujian->id)
+            ->whereHas('siswa')
+            ->whereIn('status', ['sedang', 'selesai']);
+
+        switch ($request->cakupan) {
+            case 'sedang':
+                $query->where('status', 'sedang');
+                break;
+            case 'selesai':
+                $query->where('status', 'selesai');
+                break;
+            case 'pelanggaran':
+                $query->where('violation_flag', true);
+                break;
+            case 'terpilih':
+                $query->whereIn('id', $request->input('peserta_ids', []));
+                break;
+        }
+
+        $ids = $query->pluck('id');
+
+        if ($ids->isEmpty()) {
+            return back()->with('error', 'Tidak ada peserta yang cocok untuk direset (peserta yang belum mulai tidak ikut direset).');
+        }
+
+        $menitBaru = (int) $request->menit;
+        $jumlahPelanggaran = PesertaUjian::whereIn('id', $ids)->where('violation_flag', true)->count();
+
+        $resetData = [
+            'status' => 'sedang',
+            'waktu_mulai' => now()->subMinutes($ujian->durasi_menit - $menitBaru),
+            'waktu_selesai' => null,
+            'nilai' => null,
+            'violation_flag' => false,
+            'violation_type' => null,
+            'violation_detail' => null,
+            'violated_at' => null,
+            'updated_at' => now(),
+        ];
+
+        if (PesertaUjian::supportsTabSwitchCount()) {
+            $resetData['tab_switch_count'] = 0;
+        }
+
+        \Illuminate\Support\Facades\DB::transaction(function () use ($ids, $resetData) {
+            PesertaUjian::whereIn('id', $ids)->update($resetData);
+        });
+
+        $labelCakupan = [
+            'semua' => 'semua peserta yang sudah mulai',
+            'sedang' => 'peserta berstatus sedang',
+            'selesai' => 'peserta berstatus selesai',
+            'pelanggaran' => 'peserta dengan alert pelanggaran',
+            'terpilih' => 'peserta yang dipilih',
+        ][$request->cakupan];
+
+        ActivityLog::log('reset_peserta_massal', 'ujian', sprintf(
+            'Reset massal %d peserta ujian %s (cakupan: %s, sisa waktu baru: %d menit, jawaban tersimpan dipertahankan%s)%s',
+            $ids->count(),
+            $ujian->nama_ujian,
+            $labelCakupan,
+            $menitBaru,
+            $jumlahPelanggaran > 0 ? ", {$jumlahPelanggaran} alert pelanggaran dibersihkan" : '',
+            $request->filled('catatan') ? '. Catatan: '.$request->catatan : ''
+        ), [
+            'peserta_ujian_ids' => $ids->all(),
+            'cakupan' => $request->cakupan,
+            'menit_baru' => $menitBaru,
+            'pelanggaran_dibersihkan' => $jumlahPelanggaran,
+            'catatan' => $request->catatan,
+        ]);
+
+        return back()->with('success', "{$ids->count()} peserta ({$labelCakupan}) berhasil direset. Semua jawaban yang sudah tersimpan tetap dipertahankan — siswa bisa login kembali dan melanjutkan dengan sisa waktu {$menitBaru} menit.");
+    }
 }
